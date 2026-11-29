@@ -151,13 +151,37 @@ export function isAllowedImageUrl(url) {
   } catch (e) { return false; }
 }
 
+// 不同图床的防盗链规则不同：用错 Referer 会 403，去掉反而能拿到
+function refererFor(host) {
+  const h = String(host || '').toLowerCase();
+  if (h.endsWith('126.net') || h.endsWith('163.com') || h.indexOf('music.163') !== -1) return 'https://music.163.com/';
+  if (h.endsWith('gtimg.cn') || h.endsWith('qq.com') || h.endsWith('qqmusic.qq.com')) return 'https://y.qq.com/';
+  if (h.indexOf('kugou.com') !== -1) return 'https://www.kugou.com/';
+  if (h.indexOf('kuwo.cn') !== -1) return 'https://www.kuwo.cn/';
+  return '';
+}
+
 export async function fetchImage(url) {
-  const r = await fetch(url, { headers: { 'user-agent': UA, referer: 'https://music.163.com/' } });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  const type = r.headers.get('content-type') || 'image/jpeg';
-  const buf = Buffer.from(await r.arrayBuffer());
-  if (buf.length < 1024) throw new Error('图片过小');
-  return { buf: buf, type: type };
+  let host = '';
+  try { host = new URL(url).hostname; } catch (e) {}
+  const ref = refererFor(host);
+  const tries = [];
+  if (ref) tries.push({ 'user-agent': UA, referer: ref });
+  tries.push({ 'user-agent': UA });
+  tries.push({ 'user-agent': UA, accept: 'image/avif,image/webp,image/*,*/*;q=0.8' });
+
+  let lastErr = null;
+  for (const headers of tries) {
+    try {
+      const r = await fetch(url, { headers: headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length < 1024) throw new Error('图片过小(' + buf.length + 'B)');
+      const type = r.headers.get('content-type') || 'image/jpeg';
+      return { buf: buf, type: type };
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('抓取失败');
 }
 
 // 只有「分数接近且指向不同专辑」才算有歧义；同一专辑的不同源视为同一封面

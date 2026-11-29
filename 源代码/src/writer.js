@@ -19,5 +19,7 @@ export async function writeLrc(lrcPath, text, opts) {
   const body = String(text).replace(/\r\n/g, '\n').replace(/\uFEFF/g, '').trim() + '\n';
   await fs.mkdir(path.dirname(lrcPath), { recursive: true });
   await fs.writeFile(lrcPath, body, 'utf8');
+  // fnOS 应用进程的 umask 可能把新文件建成 000，其他用户/播放器读不到
+  try { await fs.chmod(lrcPath, 0o644); } catch (e) {}
   return { written: true, bytes: Buffer.byteLength(body, 'utf8') };
 }

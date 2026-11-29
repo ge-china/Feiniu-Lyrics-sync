@@ -40,6 +40,7 @@ function fillSettings() {
   if ($('#coverMode')) $('#coverMode').value = c.coverMode || 'sidecar';
   if ($('#coverMinScore')) $('#coverMinScore').value = c.coverMinScore || 50;
   if ($('#coverAsk')) $('#coverAsk').checked = c.coverAskAmbiguous !== false;
+  if ($('#coverFolderJpg')) $('#coverFolderJpg').checked = c.coverFolderJpg !== false;
   $('#writeMode').value = c.writeMode || 'lrc';
   $('#minScore').value = c.minScore;
   $('#concurrency').value = c.concurrency;
@@ -62,6 +63,8 @@ function renderAbout() {
     '<div class="rowline"><span class="k">开发者</span><span>' + esc(app.author || 'ge-china') + '</span></div>' +
     '<div class="rowline"><span class="k">联系邮箱</span><span>' + esc(app.email || 'ge@tzge.cc') + '</span></div>' +
     '<div class="rowline"><span class="k">项目主页</span><span><a href="' + esc(app.repo || '') + '" target="_blank" rel="noopener">' + esc(app.repo || '') + '</a></span></div>' +
+    '<div class="rowline"><span class="k">版本更新</span><span><button id="btnCheckUpdate" class="ghost">检查更新</button> <span class="muted" id="updMsg">当前 v' + esc(app.version || '') + '</span></span></div>' +
+    '<div id="updBox"></div>' +
     '<div class="disc">' +
     '<b>免责声明</b><br>' +
     '1. 本应用为第三方开源工具，与飞牛（fnOS）官方无任何隶属或合作关系。<br>' +
@@ -72,6 +75,77 @@ function renderAbout() {
     '6. 修改音乐文件标签前请自行备份。默认不覆盖已有歌词，写入内嵌标签前建议开启「先备份音频」。' +
     '</div>';
 }
+
+// 封面缩略图：优先走 NAS 代理（同源、可缓存）；代理失败时回退到浏览器直连原图，都失败才显示占位
+document.addEventListener('error', function (e) {
+  const t = e.target;
+  if (!t || t.tagName !== 'IMG') return;
+  const card = t.closest ? t.closest('.covercard') : null;
+  if (!card) return;
+  const orig = t.getAttribute('data-orig') || '';
+  if (orig && !t.dataset.triedOrig) {
+    t.dataset.triedOrig = '1';
+    t.setAttribute('src', orig);
+    return;
+  }
+  const d = document.createElement('div');
+  d.className = 'noimg';
+  d.textContent = '图片无法预览（可点「写入封面」，由 NAS 直接下载）';
+  t.replaceWith(d);
+}, true);
+
+function fmtSize(n) {
+  const b = Number(n || 0);
+  if (!b) return '';
+  if (b > 1048576) return (b / 1048576).toFixed(2) + ' MB';
+  return Math.round(b / 1024) + ' KB';
+}
+
+async function doCheckUpdate() {
+  const msg = $('#updMsg');
+  const box = $('#updBox');
+  if (msg) msg.textContent = '检查中…';
+  if (box) box.innerHTML = '';
+  let r = null;
+  try { r = await api('api/update/check'); } catch (e) { r = { ok: false, error: e.message }; }
+  if (!r || !r.ok) { if (msg) msg.textContent = '检查失败：' + ((r && r.error) || '网络不可用'); return; }
+  if (!r.hasUpdate) { if (msg) msg.textContent = '已是最新版本 v' + r.current; return; }
+  if (msg) msg.textContent = '发现新版本 v' + r.latest + (r.from ? '（来自' + r.from + '）' : '');
+  if (!box) return;
+  const srcLine = (r.sources || []).map(function (s) {
+    return s.ok ? (s.name + ' v' + s.version) : (s.name + ' 不可用');
+  }).join(' · ');
+  box.innerHTML = '<div class="updcard">' +
+    '<div><b>新版本 v' + esc(r.latest) + '</b>' + (r.size ? '　<span class="muted">' + fmtSize(r.size) + '</span>' : '') + '</div>' +
+    '<div class="muted">' + esc(srcLine) + '</div>' +
+    '<pre class="code">' + esc(r.notes || '（无说明）') + '</pre>' +
+    '<div class="row"><button class="primary" id="btnUpdDl" data-url="' + esc(r.url || '') + '">下载到 NAS</button>' +
+    '<span class="muted" id="updDlMsg">下载后在「应用中心 → 我的应用 → 手动安装」选该文件升级，数据与设置保留</span></div>' +
+    '</div>';
+}
+
+async function dlUpdate(url) {
+  const m = $('#updDlMsg');
+  if (!url) { if (m) m.textContent = '下载地址为空'; return; }
+  if (m) m.textContent = '下载中…';
+  const r = await api('api/update/download', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: url }) });
+  if (m) m.textContent = r.ok ? ('已保存：' + r.path + '（' + fmtSize(r.size) + '）→ 到应用中心手动安装') : ('下载失败：' + (r.error || ''));
+}
+
+async function fixPerms() {
+  const m = $('#fixPermsMsg');
+  if (m) m.textContent = '处理中…';
+  const r = await api('api/fix-perms', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  if (m) m.textContent = r.ok ? ('已修复 ' + r.fixed + ' 个文件（检查 ' + r.checked + ' 个' + (r.failed ? '，失败 ' + r.failed : '') + '）') : ('失败：' + (r.error || ''));
+}
+
+document.addEventListener('click', function (e) {
+  const t = e.target;
+  if (!t || !t.id) return;
+  if (t.id === 'btnCheckUpdate') doCheckUpdate();
+  if (t.id === 'btnUpdDl') dlUpdate(t.dataset.url);
+  if (t.id === 'btnFixPerms') fixPerms();
+});
 
 function renderDiag() {
   const st = state.stats || {};
@@ -212,6 +286,7 @@ $('#btnSave').onclick = async function () {
     coverMode: $('#coverMode') ? $('#coverMode').value : undefined,
     coverMinScore: $('#coverMinScore') ? Number($('#coverMinScore').value) : undefined,
     coverAskAmbiguous: $('#coverAsk') ? $('#coverAsk').checked : undefined,
+    coverFolderJpg: $('#coverFolderJpg') ? $('#coverFolderJpg').checked : undefined,
     writeMode: $('#writeMode').value,
     minScore: Number($('#minScore').value),
     concurrency: Number($('#concurrency').value),
@@ -366,7 +441,7 @@ async function doCoverSearch(file, title, artist, album, dur) {
   if (!r.count) { $('#coverGrid').innerHTML = '<div class="muted">没找到封面。日志：' + esc((r.log || []).join(' / ')) + '</div>'; return; }
   $('#coverGrid').innerHTML = r.items.map(function (c, i) {
     return '<div class="covercard">' +
-      '<img src="' + c.proxy + '" loading="lazy" alt="">' +
+      '<img src="' + c.proxy + '" data-orig="' + esc(c.url) + '" loading="lazy" alt="" referrerpolicy="no-referrer">' +
       '<div class="meta"><b>' + esc(c.title) + '</b><br>' + esc(c.artist) + ' · ' + esc(c.album || '') + '<br>' + esc(c.source) + ' · ' + (c.score || 0) + ' 分</div>' +
       '<button data-cover-url="' + esc(c.url) + '" data-cover-src="' + esc(c.source) + '" data-cover-idx="' + i + '">写入封面</button>' +
       '</div>';
@@ -423,7 +498,7 @@ async function loadCoverPending() {
   box.innerHTML = d.items.map(function (it) {
     const cards = (it.candidates || []).map(function (c, i) {
       const src = 'api/cover-proxy?u=' + encodeURIComponent(c.url);
-      return '<div class="covercard"><img src="' + src + '" loading="lazy" alt="">' +
+      return '<div class="covercard"><img src="' + src + '" data-orig="' + esc(c.url) + '" loading="lazy" alt="" referrerpolicy="no-referrer">' +
         '<div class="meta"><b>' + esc(c.title) + '</b><br>' + esc(c.artist) + ' · ' + esc(c.album || '') + '<br>' + esc(c.source) + ' · ' + c.score + ' 分</div>' +
         '<button data-cover-choose-file="' + esc(it.file) + '" data-cover-choose-idx="' + i + '">用这张</button></div>';
     }).join('');

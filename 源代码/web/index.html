@@ -120,6 +120,7 @@
       </label>
       <label>封面最低分 <input id="coverMinScore" type="number" min="0" max="150"></label>
       <label class="check"><input id="coverAsk" type="checkbox"> 封面有多个候选时询问</label>
+      <label class="check"><input id="coverFolderJpg" type="checkbox"> 同时写 folder.jpg（兼容多数播放器）</label>
       <label>写入方式
         <select id="writeMode">
           <option value="lrc">独立 .lrc 文件</option>
@@ -142,6 +143,7 @@
     <div id="sourceBox" class="sources"></div>
     <div class="row"><button id="btnSave" class="primary">保存设置</button><span class="muted" id="saveMsg"></span></div>
     <h3>运行信息</h3>
+    <div class="row"><button id="btnFixPerms" class="ghost">修复文件权限（644）</button><span class="muted" id="fixPermsMsg">歌词/封面被写成 000 时，其他用户与播放器读不到，点这里统一修复</span></div>
     <pre id="diag" class="code"></pre>
     <h3>关于</h3>
     <div id="about" class="about"></div>

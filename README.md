@@ -10,7 +10,7 @@
   <img alt="fnOS" src="https://img.shields.io/badge/fnOS-1.1%2B-4C8DFF">
   <img alt="Node" src="https://img.shields.io/badge/Node.js-22-339933">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-blue">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.4.0-success">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.8.0-success">
 </p>
 
 ---
@@ -28,7 +28,9 @@
 - **检索阶梯** — 歌名+歌手 → 去括号 → 繁简转换 → 专辑 → 去副标题 → 仅歌名 → 文件名，逐级降级，命中即停
 - **人工选版** — 全自动 / 多版本时询问 / 全部人工，三种模式；待确认列表里挑版本，选择会被记住
 - **两种写入** — 独立 `.lrc` 文件（可逆、通用）或音频内嵌标签（FLAC / MP3 / M4A）
-- **封面补全** — 搜索并写入专辑封面（网易云 / QQ / 酷狗），支持独立图片或内嵌
+- **封面补全** — 搜索并写入专辑封面（网易云 / QQ / 酷狗），支持一键批量匹配、可选覆盖、多候选选最佳；默认同时写内嵌封面与同名图片，并生成 folder.jpg 兼容多数播放器
+- **检查更新** — 设置页同时检查自建站 / GitHub / Gitee 三个更新源，取最高版本并下载 fpk
+- **权限修复** — 写入的歌词/封面统一 644，并提供一键修复历史文件（避免播放器读不到）
 - **删除歌词** — 勾选批量删除，可选删文件或清标签
 - **自定义源** — 往数据目录放一个 `.js` 就能接入自己的歌词源
 
@@ -36,8 +38,8 @@
 
 | 来源 | 链接 |
 |---|---|
-| GitHub 直链（v0.7.0） | [feiniu-lyrics-sync-0.7.0.fpk](https://raw.githubusercontent.com/ge-china/Feiniu-Lyrics-sync/dist/feiniu-lyrics-sync-0.7.0.fpk) |
-| Gitee 直链（v0.7.0，国内快） | [飞牛音乐歌词＆封面同步-0.7.0.fpk](https://gitee.com/ge-china/feiniu-lyrics-sync/raw/dist/dist-feiniu-lyrics-sync-0.7.0.fpk) |
+| GitHub 直链（v0.8.0） | [feiniu-lyrics-sync-0.8.0.fpk](https://raw.githubusercontent.com/ge-china/Feiniu-Lyrics-sync/dist/feiniu-lyrics-sync-0.8.0.fpk) |
+| Gitee 直链（v0.8.0，国内快） | [飞牛音乐歌词＆封面同步-0.8.0.fpk](https://gitee.com/ge-china/feiniu-lyrics-sync/raw/dist/dist-feiniu-lyrics-sync-0.8.0.fpk) |
 | GitHub 发行说明 | [Releases](https://github.com/ge-china/Feiniu-Lyrics-sync/releases) |
 | Gitee 发行说明 | [发行版](https://gitee.com/ge-china/feiniu-lyrics-sync/releases) |
 

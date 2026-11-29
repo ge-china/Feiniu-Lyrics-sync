@@ -1,14 +1,15 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, saveConfig, backupDir, userSourceDir, dataDir, APP_TITLE, APP_NAME, APP_AUTHOR, APP_EMAIL, APP_REPO } from './config.js';
+import { loadConfig, saveConfig, backupDir, userSourceDir, dataDir, coverCacheDir, updateDir, APP_TITLE, APP_NAME, APP_AUTHOR, APP_EMAIL, APP_REPO } from './config.js';
 import { loadLibrary, saveLibrary, patchTrack, flushLibrary, stats } from './store.js';
 import { scanLibrary, sidecarOf, checkWritable, findExistingLyric } from './scanner.js';
 import { searchCovers, fetchImage, isAllowedImageUrl, isAmbiguousCover } from './covers.js';
 import { loadCoverPending, addCoverPending, removeCoverPending, loadCoverChoices, rememberCoverChoice } from './coverqueue.js';
-import { writeCoverSidecar, writeCoverEmbedded, findCover } from './coverwriter.js';
+import { writeCoverSidecar, writeCoverEmbedded, findCover, coverCandidates } from './coverwriter.js';
 import { score as matchScore } from './match.js';
 import { resolveBest, listSources, loadUserSources, builtins, isAmbiguous, choiceKey, candidateId } from './sources/index.js';
 import { loadPending, addPending, removePending, clearPending, loadChoices, rememberChoice } from './queue.js';
@@ -36,6 +37,183 @@ function readVersion() {
     if (m) return m[1];
   } catch (e) {}
   return '';
+}
+
+// ---------- 封面图片缓存：抓过一次就落盘，网络抖动也不影响再次浏览 ----------
+function coverCacheKey(url) {
+  return crypto.createHash('sha1').update(String(url)).digest('hex') + '.img';
+}
+
+async function readCoverCache(url) {
+  const base = path.join(coverCacheDir, coverCacheKey(url));
+  try {
+    const meta = JSON.parse(await fsp.readFile(base + '.json', 'utf8'));
+    const buf = await fsp.readFile(base);
+    if (!buf.length) return null;
+    return { buf: buf, type: meta.type || 'image/jpeg' };
+  } catch (e) { return null; }
+}
+
+async function writeCoverCache(url, img) {
+  try {
+    const base = path.join(coverCacheDir, coverCacheKey(url));
+    await fsp.mkdir(coverCacheDir, { recursive: true });
+    await fsp.writeFile(base, img.buf);
+    await fsp.writeFile(base + '.json', JSON.stringify({ type: img.type, at: Date.now() }), 'utf8');
+  } catch (e) {}
+}
+
+// ---------- 在线更新：查自建发布站 ----------
+function normVer(v) {
+  return String(v || '').trim().replace(/^[vV]/, '');
+}
+
+function cmpVer(a, b) {
+  const pa = normVer(a).split('.').map(function (n) { return parseInt(n, 10) || 0; });
+  const pb = normVer(b).split('.').map(function (n) { return parseInt(n, 10) || 0; });
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x > y) return 1;
+    if (x < y) return -1;
+  }
+  return 0;
+}
+
+async function hubLatest(cfg2) {
+  const hub = String(cfg2.updateHub || '').replace(/\/+$/, '');
+  const appId = String(cfg2.updateAppId || '').trim();
+  if (!hub || !appId) throw new Error('未配置更新站');
+  const r = await fetch(hub + '/api.php?app=' + encodeURIComponent(appId), { signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'musictb/' + readVersion() } });
+  let j = null;
+  try { j = await r.json(); } catch (e) { throw new Error('更新站返回非 JSON（HTTP ' + r.status + '）'); }
+  if (j && j.error) throw new Error(r.status === 404 ? '发布站还没有「' + appId + '」的版本' : ('更新站：' + j.error));
+  if (!r.ok) throw new Error('更新站返回 HTTP ' + r.status);
+  // 兼容三种返回形状：扁平 {app,version,...}（单项目） / {app:<id>, latest:{}} / {apps:[{id,latest}]}
+  let latest = null;
+  if (j && typeof j.version === 'string' && j.version) latest = j;
+  else if (j && j.latest && typeof j.latest === 'object' && j.latest.version) latest = j.latest;
+  else if (j && Array.isArray(j.apps)) {
+    const hit = j.apps.find(function (a) { return a && a.id === appId; }) || j.apps[0];
+    if (hit && hit.latest && hit.latest.version) latest = hit.latest;
+    else if (hit && hit.version) latest = hit;
+  } else if (j && j.app && typeof j.app === 'object' && j.app.latest) latest = j.app.latest;
+  if (!latest || !latest.version) throw new Error('更新站没有可用版本');
+  return { node: j, latest: latest };
+}
+
+async function checkUpdate(cfg2) {
+  const cur = readVersion();
+  const tasks = [
+    { name: '自建站', key: 'site', run: function () { return fromSite(cfg2); } },
+    { name: 'GitHub', key: 'github', run: function () { return fromGithub(cfg2); } },
+    { name: 'Gitee', key: 'gitee', run: function () { return fromGitee(cfg2); } }
+  ];
+  const enabled = String(cfg2.updateSources || 'site,github,gitee').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  const picked = tasks.filter(function (t) { return enabled.indexOf(t.key) !== -1; });
+
+  const results = await Promise.all(picked.map(async function (t) {
+    try {
+      const r2 = await t.run();
+      return { name: t.name, key: t.key, ok: true, version: normVer(r2.version), url: r2.url || '', size: r2.size || 0, md5: r2.md5 || '', notes: r2.notes || '', time: r2.time || '' };
+    } catch (e) {
+      return { name: t.name, key: t.key, ok: false, error: e.message };
+    }
+  }));
+
+  const good = results.filter(function (r2) { return r2.ok && r2.version; });
+  // 版本高的优先；同版本按国内可达性排序：自建站 > Gitee > GitHub
+  const ORDER = { site: 0, gitee: 1, github: 2 };
+  good.sort(function (a, b) {
+    const c = cmpVer(b.version, a.version);
+    if (c) return c;
+    return (ORDER[a.key] === undefined ? 9 : ORDER[a.key]) - (ORDER[b.key] === undefined ? 9 : ORDER[b.key]);
+  });
+  const best = good[0] || null;
+  if (!best) {
+    return { ok: false, error: results.map(function (r2) { return r2.name + '：' + (r2.error || '无版本'); }).join('；'), current: cur, sources: results };
+  }
+  return {
+    ok: true,
+    current: cur,
+    latest: best.version,
+    hasUpdate: cmpVer(best.version, cur) > 0,
+    url: best.url,
+    size: best.size,
+    md5: best.md5,
+    notes: best.notes,
+    time: best.time,
+    from: best.name,
+    sources: results
+  };
+}
+
+// 源一：自建发布站
+async function fromSite(cfg2) {
+  const got = await hubLatest(cfg2);
+  const L = got.latest;
+  return { version: L.version, url: L.url || '', size: L.size || 0, md5: L.md5 || '', notes: L.notes || '', time: L.time || '' };
+}
+
+// 源二：GitHub Releases（无资产时用 dist 分支直链）
+async function fromGithub(cfg2) {
+  const repo = String(cfg2.updateGithubRepo || 'ge-china/Feiniu-Lyrics-sync').trim();
+  const r = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', {
+    signal: AbortSignal.timeout(15000),
+    headers: { 'user-agent': 'musictb/' + readVersion(), accept: 'application/vnd.github+json' }
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  const ver = normVer(j.tag_name || j.name || '');
+  if (!ver) throw new Error('没有版本号');
+  let url = '';
+  let size = 0;
+  const assets = Array.isArray(j.assets) ? j.assets : [];
+  const hit = assets.find(function (a) { return /\.fpk$/i.test(a.name || ''); });
+  if (hit) { url = hit.browser_download_url; size = hit.size || 0; }
+  else url = 'https://raw.githubusercontent.com/' + repo + '/dist/feiniu-lyrics-sync-' + ver + '.fpk';
+  return { version: ver, url: url, size: size, notes: j.body || '', time: j.published_at || '', md5: '' };
+}
+
+// 源三：Gitee 发行版（无附件时用 dist 分支直链）
+async function fromGitee(cfg2) {
+  const repo = String(cfg2.updateGiteeRepo || 'ge-china/feiniu-lyrics-sync').trim();
+  const r = await fetch('https://gitee.com/api/v5/repos/' + repo + '/releases/latest', {
+    signal: AbortSignal.timeout(15000),
+    headers: { 'user-agent': 'musictb/' + readVersion() }
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json();
+  const ver = normVer(j.tag_name || j.name || '');
+  if (!ver) throw new Error('没有版本号');
+  let url = '';
+  let size = 0;
+  const assets = Array.isArray(j.assets) ? j.assets : [];
+  const hit = assets.find(function (a) { return /\.fpk$/i.test(a.name || (a.browser_download_url || '')); });
+  if (hit) { url = hit.browser_download_url; size = hit.size || 0; }
+  else url = 'https://gitee.com/' + repo + '/raw/dist/dist-feiniu-lyrics-sync-' + ver + '.fpk';
+  return { version: ver, url: url, size: size, notes: j.body || '', time: j.created_at || '', md5: '' };
+}
+
+async function downloadUpdate(cfg2, url) {
+  const hub = String(cfg2.updateHub || '').replace(/\/+$/, '');
+  if (!url || !/^https?:\/\//i.test(url)) throw new Error('下载地址无效');
+  let host = '';
+  try { host = new URL(url).hostname; } catch (e) { throw new Error('下载地址无效'); }
+  const allow = new Set();
+  try { allow.add(new URL(hub).hostname); } catch (e) {}
+  ['raw.githubusercontent.com', 'objects.githubusercontent.com', 'github.com', 'gitee.com'].forEach(function (h) { allow.add(h); });
+  if (!allow.has(host)) throw new Error('只允许从发布源下载');
+  const r = await fetch(url, { signal: AbortSignal.timeout(180000), redirect: 'follow', headers: { 'user-agent': 'musictb/' + readVersion() } });
+  if (!r.ok) throw new Error('下载失败 HTTP ' + r.status);
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length < 10240) throw new Error('文件异常（' + buf.length + ' 字节）');
+  await fsp.mkdir(updateDir, { recursive: true });
+  const name = decodeURIComponent((new URL(url).pathname.split('/').pop() || 'update.fpk'));
+  const target = path.join(updateDir, name);
+  await fsp.writeFile(target, buf);
+  try { await fsp.chmod(target, 0o644); } catch (e) {}
+  return { ok: true, path: target, size: buf.length };
 }
 
 function json(res, code, obj) {
@@ -197,6 +375,15 @@ async function writeCoverTo(track, cand) {
     const img = await fetchImage(cand.url);
     if (mode === 'sidecar' || mode === 'both') {
       sidecar = await writeCoverSidecar(track.file, img.buf, img.type);
+      // 很多播放器（含飞牛音乐、群晖、Windows 资源管理器）只认目录下的 folder.jpg
+      if (cfg.coverFolderJpg !== false) {
+        try {
+          const fj = path.join(path.dirname(track.file), 'folder.jpg');
+          let has = false;
+          try { await fsp.access(fj); has = true; } catch (e) {}
+          if (!has) { await fsp.writeFile(fj, img.buf); try { await fsp.chmod(fj, 0o644); } catch (e) {} }
+        } catch (e) {}
+      }
     }
     if (mode === 'embed' || mode === 'both') {
       const r2 = await writeCoverEmbedded(track.file, img.buf);
@@ -584,12 +771,38 @@ async function handleApi(req, res, u) {
   if (p === '/api/cover-proxy' && req.method === 'GET') {
     const imgUrl = u.searchParams.get('u') || '';
     if (!isAllowedImageUrl(imgUrl)) { res.writeHead(403); return res.end('forbidden'); }
+    const cached = await readCoverCache(imgUrl);
+    if (cached) {
+      res.writeHead(200, { 'content-type': cached.type, 'content-length': cached.buf.length, 'cache-control': 'public, max-age=604800' });
+      return res.end(cached.buf);
+    }
     try {
       const img = await fetchImage(imgUrl);
-      res.writeHead(200, { 'content-type': img.type, 'cache-control': 'public, max-age=86400' });
+      writeCoverCache(imgUrl, img).catch(function () {});
+      res.writeHead(200, { 'content-type': img.type, 'content-length': img.buf.length, 'cache-control': 'public, max-age=604800' });
       return res.end(img.buf);
     } catch (e) {
-      res.writeHead(502); return res.end('fetch failed');
+      res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end('无法获取封面：' + e.message);
+    }
+  }
+
+  if (p === '/api/update/check' && req.method === 'GET') {
+    try {
+      const info = await checkUpdate(cfg);
+      return json(res, 200, info);
+    } catch (e) {
+      return json(res, 200, { ok: false, error: e.message, current: readVersion() });
+    }
+  }
+
+  if (p === '/api/update/download' && req.method === 'POST') {
+    try {
+      const body = await readBody(req);
+      const r2 = await downloadUpdate(cfg, body.url || '');
+      return json(res, 200, r2);
+    } catch (e) {
+      return json(res, 200, { ok: false, error: e.message });
     }
   }
 
@@ -605,6 +818,14 @@ async function handleApi(req, res, u) {
       const img = await fetchImage(body.url);
       if (mode === 'sidecar' || mode === 'both') {
         sidecar = await writeCoverSidecar(body.file, img.buf, img.type);
+        if (cfg.coverFolderJpg !== false) {
+          try {
+            const fj = path.join(path.dirname(body.file), 'folder.jpg');
+            let has = false;
+            try { await fsp.access(fj); has = true; } catch (e) {}
+            if (!has) { await fsp.writeFile(fj, img.buf); try { await fsp.chmod(fj, 0o644); } catch (e) {} }
+          } catch (e) {}
+        }
       }
       if (mode === 'embed' || mode === 'both') {
         const r2 = await writeCoverEmbedded(body.file, img.buf);
@@ -618,6 +839,27 @@ async function handleApi(req, res, u) {
     if (ok) patchTrack(body.file, { hasCover: true, coverPath: sidecar || undefined, coverSource: body.source || '', lastTry: Date.now() });
     flushLibrary();
     return json(res, 200, { ok: ok, sidecar: sidecar, embed: embed, error: err });
+  }
+
+  if (p === '/api/fix-perms' && req.method === 'POST') {
+    const tracks = (loadLibrary().tracks || []);
+    const seen = new Set();
+    let fixed = 0;
+    let failed = 0;
+    for (const t of tracks) {
+      const list = [sidecarOf(t.file)].concat(coverCandidates(t.file));
+      for (const f of list) {
+        if (!f || seen.has(f)) continue;
+        seen.add(f);
+        try {
+          const st = await fsp.stat(f);
+          if (st.mode & 0o444) continue; // 已有可读权限，不动
+          await fsp.chmod(f, 0o644);
+          fixed++;
+        } catch (e) { if (e && e.code !== 'ENOENT') failed++; }
+      }
+    }
+    return json(res, 200, { ok: true, fixed: fixed, failed: failed, checked: seen.size });
   }
 
   if (p === '/api/pending' && req.method === 'GET') {

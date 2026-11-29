@@ -34,6 +34,8 @@ export async function writeCoverSidecar(file, buf, type) {
   const ext = extOf(type);
   const target = file.slice(0, file.length - path.extname(file).length) + ext;
   await fs.writeFile(target, buf);
+  // fnOS 应用进程的 umask 可能把新文件建成 000，播放器读不到封面
+  try { await fs.chmod(target, 0o644); } catch (e) {}
   return target;
 }
 

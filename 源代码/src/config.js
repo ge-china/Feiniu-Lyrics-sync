@@ -12,15 +12,24 @@ export const backupDir = path.join(dataDir, 'backup');
 export const userSourceDir = path.join(dataDir, 'sources');
 export const libraryFile = path.join(dataDir, 'library.json');
 export const configFile = path.join(dataDir, 'config.json');
+export const coverCacheDir = path.join(dataDir, 'cache', 'covers');
+export const updateDir = path.join(dataDir, 'update');
 
 export const DEFAULTS = {
   libraryRoot: '',
   writeMode: 'lrc',
   downloadMode: 'ask',
-  coverMode: 'sidecar',
+  coverMode: 'both',
   coverMinScore: 50,
   coverAskAmbiguous: true,
   coverOverwrite: false,
+  coverFolderJpg: true,
+  updateHub: 'http://tzge.cc:999',
+  updateAppId: 'feiniu-music-lyrics',
+  updateSources: 'site,github,gitee',
+  updateGithubRepo: 'ge-china/Feiniu-Lyrics-sync',
+  updateGiteeRepo: 'ge-china/feiniu-lyrics-sync',
+  updateCheck: true,
   sources: { lrclib: true, netease: true, qq: true, kugou: true, kuwo: false },
   userSources: [],
   minScore: 55,
@@ -38,7 +47,7 @@ export const DEFAULTS = {
 };
 
 export function ensureDirs() {
-  for (const d of [dataDir, backupDir, userSourceDir]) {
+  for (const d of [dataDir, backupDir, userSourceDir, coverCacheDir, updateDir]) {
     fs.mkdirSync(d, { recursive: true });
   }
 }
